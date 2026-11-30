@@ -18,4 +18,5 @@ else
 fi
 
 source /usr/lib/frr/frrcommon.sh
+/usr/lib/frr/healthgate &
 /usr/lib/frr/watchfrr $(daemon_list)

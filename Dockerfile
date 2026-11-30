@@ -17,7 +17,10 @@ EOF
 # Grab the official image to use as base of extension
 FROM quay.io/frrouting/frr:10.7.1@sha256:e995beaa50fdc9edb35eadcfefa29b7f062cc06f2b812613789b68fa541554d2 AS dist
 RUN [ -r /etc/frr/vtysh.conf ] || touch /etc/frr/vtysh.conf
+# healthgate probes over HTTPS.
+RUN apk add --no-cache curl
 COPY docker-start /usr/lib/frr/docker-start
+COPY healthgate /usr/lib/frr/healthgate
 
 FROM scratch
 

@@ -1,0 +1,55 @@
+#!/usr/bin/env bash
+# Flips one prefix-list entry between permit and deny on an HTTP health check,
+# so the node stops announcing an address while the service behind it is down.
+# Configured by /etc/frr/healthgate.conf; without that file it exits at once.
+set -u
+
+CONF=${HEALTHGATE_CONF:-/etc/frr/healthgate.conf}
+[ -r "$CONF" ] || exit 0
+# shellcheck source=/dev/null
+. "$CONF"
+
+: "${GATE_URL:?GATE_URL is required}"
+: "${GATE_PREFIX_LIST:?GATE_PREFIX_LIST is required}"
+: "${GATE_SEQ:?GATE_SEQ is required}"
+: "${GATE_PREFIX:?GATE_PREFIX is required}"
+interval=${GATE_INTERVAL:-2}
+timeout=${GATE_TIMEOUT:-2}
+fail_count=${GATE_FAIL_COUNT:-3}
+ok_count=${GATE_OK_COUNT:-5}
+
+# frr.conf starts the entry as permit.
+state=permit
+# Not armed until the first success, so a node whose service has never come up,
+# such as a control plane during bootstrap, keeps announcing.
+armed=0
+fails=0
+oks=0
+
+apply() {
+	vtysh -c 'configure terminal' \
+		-c "ip prefix-list ${GATE_PREFIX_LIST} seq ${GATE_SEQ} $1 ${GATE_PREFIX}" >/dev/null
+}
+
+echo "healthgate: watching ${GATE_URL} for ${GATE_PREFIX}"
+while sleep "$interval"; do
+	if curl -fsk --max-time "$timeout" -o /dev/null "$GATE_URL"; then
+		fails=0
+		oks=$((oks + 1))
+		armed=1
+		if [ "$state" = deny ] && [ "$oks" -ge "$ok_count" ] && apply permit; then
+			state=permit
+			echo "healthgate: ${GATE_URL} healthy, announcing ${GATE_PREFIX}"
+		fi
+	else
+		oks=0
+		fails=$((fails + 1))
+		[ "$armed" = 1 ] && [ "$fails" -ge "$fail_count" ] || continue
+		# Re-applied on every failed check: watchfrr may restart bgpd, which
+		# reloads frr.conf and so the permit.
+		if apply deny && [ "$state" = permit ]; then
+			state=deny
+			echo "healthgate: ${GATE_URL} failing, withdrawing ${GATE_PREFIX}"
+		fi
+	fi
+done
